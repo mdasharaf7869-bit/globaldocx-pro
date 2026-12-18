@@ -15,5 +15,4 @@
 // ============================================================================
 
 export const PAYPAL_CLIENT_ID = 'BAAQVG35eG-TTdSKHaZy-BSnZH1mfQj3VO4wEXjU-T9y+fBCNOeWE1F_sSgLzt0XEPF9JKItUjb4PjEKXVY';
-
 export const PAYPAL_ME_LINK: string = ''; // PASTE YOUR LIVE PAYPAL CLIENT ID OR PAYPAL.ME LINK HERE
