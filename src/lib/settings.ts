@@ -14,7 +14,6 @@ export interface TemplateOverride {
 }
 
 export interface Settings {
-  version: 1;
   paypalClientId: string;
   paypalMeLink: string;
   ticker: TickerItem[];
@@ -25,11 +24,7 @@ export interface Settings {
   templateOverrides: Record<string, TemplateOverride>;
   supportEmail: string;
   businessName: string;
-  /** 4-digit admin PIN. Stored only in this browser, never exported. */
-  pin: string;
 }
-
-export const DEFAULT_PIN = '1234';
 
 export const DEFAULT_TICKER: TickerItem[] = [
   { id: 't1', tag: 'general', text: 'Draft, preview and download documents for 50 countries — always have important agreements reviewed by a qualified local lawyer before signing.' },
@@ -40,7 +35,6 @@ export const DEFAULT_TICKER: TickerItem[] = [
 ];
 
 export const defaultSettings = (): Settings => ({
-  version: 1,
   paypalClientId: PAYPAL_CLIENT_ID,
   paypalMeLink: PAYPAL_ME_LINK,
   ticker: DEFAULT_TICKER.map((t) => ({ ...t })),
@@ -49,16 +43,16 @@ export const defaultSettings = (): Settings => ({
   templateOverrides: {},
   supportEmail: '',
   businessName: '',
-  pin: DEFAULT_PIN,
 });
-
-/** Settings that are safe to publish (no PIN). */
-export type PublicSettings = Omit<Settings, 'pin'>;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown, d: string) => (typeof v === 'string' ? v : d);
 
-/** Merge untrusted data (localStorage / imported JSON) on top of a base, validating every field. */
+/**
+ * Merge untrusted data (Supabase rows / imported JSON) on top of a base, validating every
+ * field. Anything that does not match the expected shape is ignored, so a tampered value
+ * in the database or a stale local cache can never break rendering.
+ */
 export function mergeSettings(base: Settings, incoming: unknown): Settings {
   if (!isObj(incoming)) return base;
   const src = isObj(incoming.settings) && !('paypalClientId' in incoming) ? incoming.settings : incoming;
@@ -96,16 +90,36 @@ export function mergeSettings(base: Settings, incoming: unknown): Settings {
       if (o.free !== undefined || o.priceUSD !== undefined) out.templateOverrides[k] = o;
     }
   }
-  if (typeof src.pin === 'string' && /^\d{4}$/.test(src.pin)) out.pin = src.pin;
   return out;
 }
 
-export function toPublic(s: Settings): PublicSettings {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { pin: _pin, ...rest } = s;
-  return rest;
+/** Shape of the public site_settings row as stored in Supabase. */
+export interface SettingsRow {
+  paypal_client_id: string;
+  paypal_me_link: string;
+  ticker: unknown;
+  country_notes: unknown;
+  verified_as_of: unknown;
+  support_email: string;
+  business_name: string;
 }
 
-export function exportSettingsJson(s: Settings): string {
-  return JSON.stringify({ app: 'GlobalDocx Pro', version: 1, exportedAt: new Date().toISOString(), settings: toPublic(s) }, null, 2);
+export function settingsFromRow(row: SettingsRow): Settings {
+  return mergeSettings(defaultSettings(), {
+    paypalClientId: row.paypal_client_id,
+    paypalMeLink: row.paypal_me_link,
+    ticker: row.ticker,
+    countryNotes: row.country_notes,
+    verifiedAsOf: row.verified_as_of,
+    supportEmail: row.support_email,
+    businessName: row.business_name,
+  });
+}
+
+/**
+ * Legacy shim: read the old static globaldocx-updates.json format into Settings.
+ * Used to seed Supabase from the previous publish workflow (one-time import in Admin).
+ */
+export function settingsFromLegacyJson(raw: unknown): Settings {
+  return mergeSettings(defaultSettings(), raw);
 }

@@ -3,111 +3,99 @@ import { ALL_TEMPLATES } from '../data';
 import { CATEGORIES } from '../data/categories';
 import { COUNTRIES } from '../data/countries';
 import { useApp } from '../context/AppContext';
-import { DEFAULT_PIN, exportSettingsJson } from '../lib/settings';
 import type { TickerItem, TickerTag } from '../lib/settings';
 import { effectiveUSD } from '../lib/pricing';
+import { rateStatus, refreshRates, clearRateCache } from '../lib/rates';
 import { readLogo } from '../lib/image';
 import { uid } from '../lib/format';
 import Modal from './Modal';
-import { IconCheck, IconDownload, IconTrash, IconUpload } from './Icons';
+import { IconCheck, IconTrash, IconUpload } from './Icons';
 
-type Tab = 'payments' | 'ticker' | 'countries' | 'pricing' | 'branding' | 'security' | 'publish';
+type Tab = 'payments' | 'ticker' | 'countries' | 'pricing' | 'branding' | 'rates';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'payments', label: '💳 PayPal' },
   { id: 'ticker', label: '📢 Ticker' },
   { id: 'countries', label: '🌍 Country notes' },
   { id: 'pricing', label: '🏷️ Pricing' },
+  { id: 'rates', label: '💱 Rates' },
   { id: 'branding', label: '🎨 Branding' },
-  { id: 'security', label: '🔐 PIN' },
-  { id: 'publish', label: '📤 Publish' },
 ];
 
-function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+/* ---------------------------------------------------------------- login gate */
+function LoginGate() {
+  const { signIn, toast, setAdminOpen } = useApp();
+  const [email, setEmail] = useState('');
+  const [pw, setPw] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    const r = await signIn(email, pw);
+    setBusy(false);
+    if (!r.ok) {
+      setErr(r.error ?? 'Sign-in failed.');
+      return;
+    }
+    setPw('');
+    toast('Welcome back, admin.');
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <p className="text-sm text-slate-600">Admin access is protected by Supabase Authentication. Only the site owner’s email address can sign in — there is no PIN or password stored anywhere in this app’s code.</p>
+      <div>
+        <label className="label" htmlFor="adm-email">Email</label>
+        <input id="adm-email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
+      </div>
+      <div>
+        <label className="label" htmlFor="adm-pw">Password</label>
+        <input id="adm-pw" type="password" className="input" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" required />
+      </div>
+      {err && <p className="text-sm font-medium text-red-600">{err}</p>}
+      <button type="submit" disabled={busy || !email || !pw} className="btn-dark w-full">
+        {busy ? 'Signing in…' : 'Sign in'}
+      </button>
+      <p className="text-xs text-slate-500">
+        The admin email is created once in your Supabase dashboard (Authentication → Add user) and added to the <code className="rounded bg-slate-100 px-1">admin_emails</code> allowlist. See README for the exact steps.
+      </p>
+      <button type="button" className="btn-ghost w-full" onClick={() => setAdminOpen(false)}>Close</button>
+    </form>
+  );
 }
 
+/* ---------------------------------------------------------------- shell */
 export default function AdminModal() {
-  const { adminOpen, setAdminOpen, settings, importSettings, resetLocalSettings, hasLocalSettings, toast, customLogo, setCustomLogo } = useApp();
-  const [unlocked, setUnlocked] = useState(false);
-  const [pin, setPin] = useState('');
-  const [fails, setFails] = useState(0);
-  const [lockedUntil, setLockedUntil] = useState(0);
-  const [now, setNow] = useState(Date.now());
+  const { adminOpen, setAdminOpen, isAdmin, authLoading, session, signOut, settings, setLocalSettingsView, toast, customLogo, setCustomLogo, rates, rateInfo } = useApp();
   const [tab, setTab] = useState<Tab>('payments');
 
   useEffect(() => {
-    if (!adminOpen) {
-      setUnlocked(false);
-      setPin('');
-    }
-  }, [adminOpen]);
-  useEffect(() => {
-    if (lockedUntil <= Date.now()) return;
-    const h = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(h);
-  }, [lockedUntil]);
-
-  const remaining = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
-
-  const tryPin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (remaining > 0) return;
-    if (pin === settings.pin) {
-      setUnlocked(true);
-      setFails(0);
-      setPin('');
-      return;
-    }
-    const f = fails + 1;
-    setFails(f);
-    setPin('');
-    if (f >= 5) {
-      setLockedUntil(Date.now() + 30000);
-      setNow(Date.now());
-      setFails(0);
-    }
-  };
+    if (!adminOpen) setLocalSettingsView(null);
+  }, [adminOpen, setLocalSettingsView]);
 
   if (!adminOpen) return null;
 
+  const signedIn = !!session && isAdmin;
+
   return (
-    <Modal open onClose={() => setAdminOpen(false)} title={unlocked ? 'Admin quick-update panel' : 'Admin access'} size={unlocked ? 'xl' : 'sm'}>
-      {!unlocked ? (
-        <form onSubmit={tryPin} className="space-y-4">
-          <p className="text-sm text-slate-600">Enter your 4-digit admin PIN.</p>
-          <input
-            autoFocus
-            type="password"
-            inputMode="numeric"
-            pattern="\d{4}"
-            maxLength={4}
-            value={pin}
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-            className="input text-center text-2xl tracking-[0.6em]"
-            aria-label="Admin PIN"
-            placeholder="••••"
-            autoComplete="off"
-          />
-          {fails > 0 && remaining === 0 && <p className="text-sm font-medium text-red-600">Incorrect PIN. {5 - fails} attempt{5 - fails === 1 ? '' : 's'} left.</p>}
-          {remaining > 0 && <p className="text-sm font-medium text-red-600">Too many attempts. Try again in {remaining}s.</p>}
-          <button type="submit" disabled={pin.length !== 4 || remaining > 0} className="btn-dark w-full">
-            Unlock
-          </button>
-        </form>
+    <Modal open onClose={() => setAdminOpen(false)} title={signedIn ? 'Admin panel (server-secured)' : 'Admin access'} size={signedIn ? 'xl' : 'sm'}>
+      {!signedIn ? (
+        authLoading ? (
+          <p className="py-6 text-center text-sm text-slate-500">Checking your session…</p>
+        ) : (
+          <LoginGate />
+        )
       ) : (
         <div>
-          {settings.pin === DEFAULT_PIN && (
-            <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              You are still using the default PIN (1234). Change it in the <button type="button" className="font-semibold underline" onClick={() => setTab('security')}>PIN</button> tab.
-            </p>
-          )}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm">
+            <span className="font-medium text-navy">
+              Signed in as <strong>{session?.user.email}</strong> — every change below is saved directly to the database and goes live worldwide instantly.
+            </span>
+            <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={() => { void signOut(); toast('Signed out.', 'info'); }}>Sign out</button>
+          </div>
           <div role="tablist" className="scrollbar-none mb-4 flex gap-2 overflow-x-auto pb-1">
             {TABS.map((t) => (
               <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} className={`shrink-0 rounded-full border px-3.5 py-1.5 text-sm font-semibold transition ${tab === t.id ? 'border-brand bg-brand text-white' : 'border-slate-200 bg-white text-slate-700 hover:border-brand/50'}`}>
@@ -119,72 +107,101 @@ export default function AdminModal() {
           {tab === 'ticker' && <TickerTab />}
           {tab === 'countries' && <CountriesTab />}
           {tab === 'pricing' && <PricingTab />}
+          {tab === 'rates' && <RatesTab rates={rates} rateInfo={rateInfo} />}
           {tab === 'branding' && <BrandingTab customLogo={customLogo} setCustomLogo={setCustomLogo} />}
-          {tab === 'security' && <SecurityTab />}
-          {tab === 'publish' && (
-            <PublishTab
-              onExport={() => {
-                download('globaldocx-updates.json', exportSettingsJson(settings));
-                toast('Exported globaldocx-updates.json');
-              }}
-              onImport={(raw) => {
-                importSettings(raw);
-                toast('Settings imported.');
-              }}
-              hasLocal={hasLocalSettings}
-              onReset={() => {
-                resetLocalSettings();
-                toast('Local changes cleared. Showing published settings.', 'info');
-              }}
-            />
-          )}
         </div>
       )}
     </Modal>
   );
 }
 
+/* ---------------------------------------------------------------- shared save hook */
+function useSettingsSaver() {
+  const { settings, setLocalSettingsView, toast, session } = useApp();
+  const [saving, setSaving] = useState(false);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const email = (session?.user.email ?? '') as string;
+
+  /** Edit values live in the panel (no localStorage write — tamper-proof). */
+  const edit = (fn: (s: typeof settings) => typeof settings) => setLocalSettingsView(fn(settings));
+
+  /** Persist the current view to Supabase. Returns true on success. */
+  const save = async (): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const { supabase } = await import('../lib/supabase');
+      if (!supabase) {
+        toast('Supabase is not configured — changes cannot be saved.', 'err');
+        return false;
+      }
+      const { error } = await supabase
+        .from('site_settings')
+        .upsert({
+          id: 'global',
+          paypal_client_id: settings.paypalClientId,
+          paypal_me_link: settings.paypalMeLink,
+          ticker: settings.ticker,
+          country_notes: settings.countryNotes,
+          verified_as_of: settings.verifiedAsOf,
+          support_email: settings.supportEmail,
+          business_name: settings.businessName,
+          updated_at: new Date().toISOString(),
+        });
+      if (error) throw error;
+      setLocalSettingsView(null);
+      toast('Saved — live for every visitor.');
+      return true;
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Save failed — are you signed in as the admin?', 'err');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+  void email;
+  return { edit, save, saving };
+}
+
 /* ---------------------------------------------------------------- PayPal */
 function PaymentsTab() {
-  const { settings, updateSettings, toast } = useApp();
-  const [id, setId] = useState(settings.paypalClientId);
-  const [me, setMe] = useState(settings.paypalMeLink);
-  const save = () => {
-    const cid = id.trim();
-    const link = me.trim();
+  const { settings, toast } = useApp();
+  const { edit, save, saving } = useSettingsSaver();
+  const saveBoth = async () => {
+    const cid = settings.paypalClientId.trim();
+    const link = settings.paypalMeLink.trim();
     if (cid && !/^[A-Za-z0-9_-]{20,}$/.test(cid)) return toast('That does not look like a PayPal Client ID (it is a long string of letters and numbers).', 'err');
     if (link && !/^(https:\/\/)?(www\.)?(paypal\.me\/|paypal\.com\/)[^\s]+$/i.test(link) && !/^[A-Za-z0-9._-]{3,40}$/.test(link)) return toast('Use a link like https://paypal.me/YourName', 'err');
-    updateSettings((s) => ({ ...s, paypalClientId: cid, paypalMeLink: link }));
-    toast('PayPal settings saved.');
+    await save();
   };
   return (
     <div className="max-w-2xl space-y-4">
       <div>
         <label className="label" htmlFor="pp-id">Live PayPal Client ID</label>
-        <input id="pp-id" className="input font-mono text-xs" value={id} onChange={(e) => setId(e.target.value)} placeholder="AbCd1234… (Live app, not Sandbox)" autoComplete="off" spellCheck={false} />
+        <input id="pp-id" className="input font-mono text-xs" value={settings.paypalClientId} onChange={(e) => edit((s) => ({ ...s, paypalClientId: e.target.value }))} placeholder="AbCd1234… (Live app, not Sandbox)" autoComplete="off" spellCheck={false} />
         <p className="mt-1 text-xs text-slate-500">Enables PayPal Smart Buttons (PayPal + cards). Find it in developer.paypal.com → Apps &amp; Credentials → Live.</p>
       </div>
       <div>
         <label className="label" htmlFor="pp-me">PayPal.me / payment link</label>
-        <input id="pp-me" className="input" value={me} onChange={(e) => setMe(e.target.value)} placeholder="https://paypal.me/YourName" autoComplete="off" spellCheck={false} />
-        <p className="mt-1 text-xs text-slate-500">Fallback that works worldwide. The amount and currency are added to the link automatically. Payments through this link are confirmed by the customer (PayPal cannot report them back to a static site), so check your PayPal activity.</p>
+        <input id="pp-me" className="input" value={settings.paypalMeLink} onChange={(e) => edit((s) => ({ ...s, paypalMeLink: e.target.value }))} placeholder="https://paypal.me/YourName" autoComplete="off" spellCheck={false} />
+        <p className="mt-1 text-xs text-slate-500">Fallback that works worldwide. The amount and currency are added to the link automatically.</p>
       </div>
-      <button type="button" onClick={save} className="btn-primary"><IconCheck width={16} height={16} /> Save PayPal settings</button>
+      <button type="button" onClick={saveBoth} disabled={saving} className="btn-primary"><IconCheck width={16} height={16} /> {saving ? 'Saving…' : 'Save to database'}</button>
     </div>
   );
 }
 
 /* ---------------------------------------------------------------- Ticker */
 function TickerTab() {
-  const { settings, updateSettings } = useApp();
+  const { settings, toast } = useApp();
+  const { edit, save, saving } = useSettingsSaver();
   const items = settings.ticker;
-  const set = (fn: (t: TickerItem[]) => TickerItem[]) => updateSettings((s) => ({ ...s, ticker: fn(s.ticker) }));
+  const set = (fn: (t: TickerItem[]) => TickerItem[]) => edit((s) => ({ ...s, ticker: fn(s.ticker) }));
   const tags: TickerTag[] = ['general', 'gulf', 'oil', 'tax', 'visa'];
   const [text, setText] = useState('');
   const [tag, setTag] = useState<TickerTag>('general');
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-600">Items scroll in the bar at the top of the site. “Gulf” and “Visa” items also appear on the Gulf Hub notice board.</p>
+      <p className="text-sm text-slate-600">Items scroll in the bar at the top of the site and appear instantly for all visitors. “Gulf” and “Visa” items also appear on the Gulf Hub notice board.</p>
       <ul className="space-y-2">
         {items.map((it, i) => (
           <li key={it.id} className="flex flex-col gap-2 rounded-lg border border-slate-200 p-3 sm:flex-row sm:items-start">
@@ -211,13 +228,15 @@ function TickerTab() {
           <button type="button" className="btn-primary" disabled={!text.trim()} onClick={() => { set((t) => [...t, { id: uid('t'), text: text.trim(), tag }]); setText(''); }}>Add</button>
         </div>
       </div>
+      <button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}><IconCheck width={16} height={16} /> {saving ? 'Saving…' : 'Save to database'}</button>
     </div>
   );
 }
 
 /* ---------------------------------------------------------------- Country notes */
 function CountriesTab() {
-  const { settings, updateSettings, toast } = useApp();
+  const { settings, toast } = useApp();
+  const { edit, save, saving } = useSettingsSaver();
   const [code, setCode] = useState('AE');
   const c = COUNTRIES.find((x) => x.code === code) ?? COUNTRIES[0];
   const note = settings.countryNotes[code] ?? '';
@@ -235,40 +254,45 @@ function CountriesTab() {
       </div>
       <div>
         <label className="label" htmlFor="cn-n">Extra legal note for {c.name} (shown in the guide panel and legal pages)</label>
-        <textarea id="cn-n" className="input" rows={4} value={note} onChange={(e) => updateSettings((s) => ({ ...s, countryNotes: { ...s.countryNotes, [code]: e.target.value } }))} placeholder="e.g. From 1 March, tenancy contracts must be registered within 30 days." />
+        <textarea id="cn-n" className="input" rows={4} value={note} onChange={(e) => edit((s) => ({ ...s, countryNotes: { ...s.countryNotes, [code]: e.target.value } }))} placeholder="e.g. From 1 March, tenancy contracts must be registered within 30 days." />
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className="label" htmlFor="cn-d">“Rules verified as of” date for {c.name}</label>
-          <input id="cn-d" type="date" className="input" value={date} onChange={(e) => updateSettings((s) => ({ ...s, verifiedAsOf: { ...s.verifiedAsOf, [code]: e.target.value } }))} />
+          <input id="cn-d" type="date" className="input" value={date} onChange={(e) => edit((s) => ({ ...s, verifiedAsOf: { ...s.verifiedAsOf, [code]: e.target.value } }))} />
         </div>
         <div>
           <label className="label" htmlFor="cn-all">Default date for all countries</label>
-          <input id="cn-all" type="date" className="input" value={settings.verifiedAsOf.ALL ?? ''} onChange={(e) => updateSettings((s) => ({ ...s, verifiedAsOf: { ...s.verifiedAsOf, ALL: e.target.value } }))} />
+          <input id="cn-all" type="date" className="input" value={settings.verifiedAsOf.ALL ?? ''} onChange={(e) => edit((s) => ({ ...s, verifiedAsOf: { ...s.verifiedAsOf, ALL: e.target.value } }))} />
         </div>
       </div>
       <p className="text-xs text-slate-500">The green “Rules verified as of …” badge only appears once you set a date. Set it only after you have actually checked the rules.</p>
-      <button type="button" className="btn-ghost" onClick={() => { updateSettings((s) => { const n = { ...s.countryNotes }; delete n[code]; const v = { ...s.verifiedAsOf }; delete v[code]; return { ...s, countryNotes: n, verifiedAsOf: v }; }); toast(`Cleared notes for ${c.name}.`, 'info'); }}>Clear this country’s note and date</button>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-ghost" onClick={() => { edit((s) => { const n = { ...s.countryNotes }; delete n[code]; const v = { ...s.verifiedAsOf }; delete v[code]; return { ...s, countryNotes: n, verifiedAsOf: v }; }); toast(`Cleared notes for ${c.name} — press Save to publish.`, 'info'); }}>Clear this country’s note and date</button>
+        <button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}><IconCheck width={16} height={16} /> {saving ? 'Saving…' : 'Save to database'}</button>
+      </div>
     </div>
   );
 }
 
 /* ---------------------------------------------------------------- Pricing */
 function PricingTab() {
-  const { settings, updateSettings, toast } = useApp();
+  const { settings, toast } = useApp();
+  const { edit, save, saving } = useSettingsSaver();
   const [q, setQ] = useState('');
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
     return ALL_TEMPLATES.filter((t) => !s || t.title.toLowerCase().includes(s) || t.id.includes(s));
   }, [q]);
   const setOv = (id: string, patch: { free?: boolean; priceUSD?: number }) =>
-    updateSettings((s) => ({ ...s, templateOverrides: { ...s.templateOverrides, [id]: { ...s.templateOverrides[id], ...patch } } }));
+    edit((s) => ({ ...s, templateOverrides: { ...s.templateOverrides, [id]: { ...s.templateOverrides[id], ...patch } } }));
+  const dirty = Object.keys(settings.templateOverrides).length > 0;
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <input className="input max-w-xs" placeholder="Filter templates…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter templates" />
-        <button type="button" className="btn-ghost" onClick={() => { updateSettings((s) => ({ ...s, templateOverrides: {} })); toast('Prices reset to defaults.', 'info'); }}>Reset all to defaults</button>
-        <span className="text-xs text-slate-500">Prices are in USD and converted for each country.</span>
+        <button type="button" className="btn-ghost" onClick={() => { edit((s) => ({ ...s, templateOverrides: {} })); toast('Prices reset to catalog defaults — press Save to publish.', 'info'); }}>Reset all to defaults</button>
+        <span className="text-xs text-slate-500">Prices are in USD and auto-converted for each country using live exchange rates.</span>
       </div>
       <div className="max-h-[52vh] overflow-auto rounded-lg border border-slate-200">
         <table className="w-full text-left text-sm">
@@ -297,13 +321,45 @@ function PricingTab() {
           </tbody>
         </table>
       </div>
+      <button type="button" className="btn-primary" disabled={saving || !dirty} onClick={() => void save()}><IconCheck width={16} height={16} /> {saving ? 'Saving…' : 'Save all prices to database'}</button>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- Rates */
+function RatesTab({ rates, rateInfo }: { rates: Record<string, number>; rateInfo: { live: boolean; fetchedAt: number | null } }) {
+  const cur = useMemo(() => ['USD', 'EUR', 'GBP', 'AED', 'SAR', 'INR', 'PKR', 'NGN', 'PHP', 'ZAR'].filter((c) => rates[c]), [rates]);
+  return (
+    <div className="max-w-2xl space-y-4">
+      <div className={`rounded-lg border p-3 text-sm ${rateInfo.live ? 'border-emerald-200 bg-emerald-50 text-navy' : 'border-amber-300 bg-amber-50 text-amber-900'}`}>
+        {rateInfo.live
+          ? `Live market rates active — fetched ${rateInfo.fetchedAt ? new Date(rateInfo.fetchedAt).toLocaleString() : ''} from open.er-api.com. All 50 countries price themselves automatically.`
+          : 'Showing bundled fallback rates. Live fetch from open.er-api.com will retry automatically (cached 12 hours).'}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" onClick={() => refreshRates(true)}>Refresh rates now</button>
+        <button type="button" className="btn-ghost" onClick={() => { clearRateCache(); refreshRates(true); }}>Clear cache & refetch</button>
+      </div>
+      <div className="rounded-lg border border-slate-200">
+        <table className="w-full text-left text-sm">
+          <thead className="bg-slate-100 text-xs uppercase tracking-wide text-slate-500">
+            <tr><th className="px-3 py-2">Currency</th><th className="px-3 py-2">Per 1 USD</th></tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {cur.map((c) => (
+              <tr key={c}><td className="px-3 py-2 font-medium text-navy">{c}</td><td className="px-3 py-2 font-mono text-xs">{rates[c]}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
 /* ---------------------------------------------------------------- Branding */
 function BrandingTab({ customLogo, setCustomLogo }: { customLogo: string | null; setCustomLogo: (v: string | null) => void }) {
-  const { settings, updateSettings, toast } = useApp();
+  const { settings, toast } = useApp();
+  const { edit, save, saving } = useSettingsSaver();
   const ref = useRef<HTMLInputElement | null>(null);
   return (
     <div className="max-w-2xl space-y-4">
@@ -321,73 +377,13 @@ function BrandingTab({ customLogo, setCustomLogo }: { customLogo: string | null;
       </div>
       <div>
         <label className="label" htmlFor="b-name">Business name (shown in legal pages and footer)</label>
-        <input id="b-name" className="input" value={settings.businessName} onChange={(e) => updateSettings((s) => ({ ...s, businessName: e.target.value }))} placeholder="GlobalDocx Pro" />
+        <input id="b-name" className="input" value={settings.businessName} onChange={(e) => edit((s) => ({ ...s, businessName: e.target.value }))} placeholder="GlobalDocx Pro" />
       </div>
       <div>
         <label className="label" htmlFor="b-mail">Support email (shown in Privacy and Terms)</label>
-        <input id="b-mail" type="email" className="input" value={settings.supportEmail} onChange={(e) => updateSettings((s) => ({ ...s, supportEmail: e.target.value }))} placeholder="support@yourdomain.com" />
+        <input id="b-mail" type="email" className="input" value={settings.supportEmail} onChange={(e) => edit((s) => ({ ...s, supportEmail: e.target.value }))} placeholder="support@yourdomain.com" />
       </div>
-    </div>
-  );
-}
-
-/* ---------------------------------------------------------------- PIN */
-function SecurityTab() {
-  const { settings, updateSettings, toast } = useApp();
-  const [cur, setCur] = useState('');
-  const [n1, setN1] = useState('');
-  const [n2, setN2] = useState('');
-  const d4 = (v: string) => v.replace(/\D/g, '').slice(0, 4);
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (cur !== settings.pin) return toast('Current PIN is incorrect.', 'err');
-    if (!/^\d{4}$/.test(n1)) return toast('The new PIN must be exactly 4 digits.', 'err');
-    if (n1 !== n2) return toast('The two new PINs do not match.', 'err');
-    updateSettings((s) => ({ ...s, pin: n1 }));
-    setCur(''); setN1(''); setN2('');
-    toast('PIN changed.');
-  };
-  return (
-    <form onSubmit={submit} className="max-w-sm space-y-3">
-      {[['Current PIN', cur, setCur], ['New 4-digit PIN', n1, setN1], ['Repeat new PIN', n2, setN2]].map(([label, val, set]) => (
-        <div key={label as string}>
-          <label className="label">{label as string}</label>
-          <input type="password" inputMode="numeric" maxLength={4} className="input tracking-[0.5em]" value={val as string} onChange={(e) => (set as (v: string) => void)(d4(e.target.value))} autoComplete="off" />
-        </div>
-      ))}
-      <button type="submit" className="btn-dark">Change PIN</button>
-      <p className="text-xs text-slate-500">The PIN is a convenience lock stored in this browser. It keeps casual visitors out of the panel but is not server-side security, so never put secrets here. Your PIN is never included in exported files.</p>
-    </form>
-  );
-}
-
-/* ---------------------------------------------------------------- Publish */
-function PublishTab({ onExport, onImport, hasLocal, onReset }: { onExport: () => void; onImport: (raw: unknown) => void; hasLocal: boolean; onReset: () => void }) {
-  const { toast } = useApp();
-  const ref = useRef<HTMLInputElement | null>(null);
-  return (
-    <div className="max-w-2xl space-y-4">
-      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm leading-relaxed text-slate-700">
-        <p className="mb-1 font-bold text-navy">How to publish your changes to every visitor</p>
-        <ol className="list-decimal space-y-1 pl-5">
-          <li>Click <strong>Export settings</strong> to download <code className="rounded bg-white px-1">globaldocx-updates.json</code>.</li>
-          <li>Replace <code className="rounded bg-white px-1">public/globaldocx-updates.json</code> in your GitHub repository with it and commit.</li>
-          <li>Vercel redeploys automatically and all visitors get the new ticker, notes, prices and PayPal details.</li>
-        </ol>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-primary" onClick={onExport}><IconDownload width={16} height={16} /> Export settings (globaldocx-updates.json)</button>
-        <button type="button" className="btn-ghost" onClick={() => ref.current?.click()}><IconUpload width={16} height={16} /> Import settings</button>
-        <input ref={ref} type="file" accept="application/json,.json" className="hidden" onChange={async (e) => {
-          const f = e.target.files?.[0]; e.target.value = '';
-          if (!f) return;
-          try { onImport(JSON.parse(await f.text())); } catch { toast('That file is not valid JSON.', 'err'); }
-        }} />
-      </div>
-      <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
-        {hasLocal ? 'This browser has local admin changes that override the published file.' : 'This browser is showing the published settings (no local changes).'}
-        {hasLocal && <button type="button" className="ml-2 font-semibold text-red-600 underline" onClick={onReset}>Discard local changes</button>}
-      </div>
+      <button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}><IconCheck width={16} height={16} /> {saving ? 'Saving…' : 'Save to database'}</button>
     </div>
   );
 }

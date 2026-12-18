@@ -1,6 +1,7 @@
 import type { Country, TemplateDef } from '../data/types';
 import type { Settings } from './settings';
 import { decimalsFor, formatMoney } from './format';
+import { rateFor } from './rates';
 
 /** USD price after admin overrides. */
 export function effectiveUSD(t: Pick<TemplateDef, 'id' | 'priceUSD'>, settings: Settings): number {
@@ -26,8 +27,9 @@ export function niceRound(value: number, currency: string): number {
   return Number(r.toFixed(dec));
 }
 
+/** Local-currency amount for a USD price using the live (or bundled) exchange rate. */
 export function localAmount(usd: number, c: Country): number {
-  return niceRound(usd * c.rate, c.currency);
+  return niceRound(usd * rateFor(c), c.currency);
 }
 
 export function priceText(usd: number, c: Country): string {
