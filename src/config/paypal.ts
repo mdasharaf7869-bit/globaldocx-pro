@@ -14,6 +14,6 @@
 //  without redeploying; Admin values override these defaults.
 // ============================================================================
 
-export const BAAQVG35eG-TTdSKHaZy-BSnZH1mfQj3VO4wEXjU-T9yfBCNOeWElF_sSgLzt0XEPf9JKItUjb4PjEkXVY: string = ''; // PASTE YOUR LIVE PAYPAL CLIENT ID OR PAYPAL.ME LINK HERE
+export const AYPAL_CLIENT_ID = 'BAAQVG35eG-TTdSKHaZy-BSnZH1mfQj3VO4wEXjU-T9y+fBCNOeWE1F_sSgLzt0XEPF9JKItUjb4PjEKXVY';: string = ''; // PASTE YOUR LIVE PAYPAL CLIENT ID OR PAYPAL.ME LINK HERE
 
 export const PAYPAL_ME_LINK: string = ''; // PASTE YOUR LIVE PAYPAL CLIENT ID OR PAYPAL.ME LINK HERE
