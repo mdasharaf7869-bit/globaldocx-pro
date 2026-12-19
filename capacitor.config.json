@@ -1,0 +1,7 @@
+{
+  "appId": "com.globaldocx.pro",
+  "appName": "GlobalDocx Pro",
+  "webDir": "dist",
+  "backgroundColor": "#0f172a",
+  "server": { "androidScheme": "https" }
+}

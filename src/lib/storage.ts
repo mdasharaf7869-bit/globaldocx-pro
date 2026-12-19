@@ -28,7 +28,12 @@ export function lsRemove(key: string): void {
 
 export const KEYS = {
   country: 'gdx:country',
-  settings: 'gdx:settings',
+  /** last settings received from the server (offline fallback only; overwritten on every successful sync) */
+  remoteCache: 'gdx:remote-cache',
+  /** key used by v1 for browser-side admin edits and PIN: purged on start-up */
+  legacySettings: 'gdx:settings',
+  rates: 'gdx:rates',
+  installDismissed: 'gdx:install-dismissed',
   unlocked: 'gdx:unlocked',
   draft: (id: string) => `gdx:draft:${id}`,
   invoice: 'gdx:invoice',

@@ -286,7 +286,7 @@ export default function DocStudio({ template: t, onBack }: { template: TemplateD
                       <IconUndo width={16} height={16} />
                     </button>
                   )}
-                  <button type="button" title="Delete this section" aria-label={`Delete: ${blockLabel(b)}`} onClick={() => deleteBlock(b.id)} className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-red-600 hover:bg-red-50">
+                  <button type="button" title="Delete this section" aria-label={`Delete: ${blockLabel(b)}`} onClick={() => deleteBlock(b.id)} className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-red-600 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 hover:bg-red-50">
                     <IconTrash width={16} height={16} />
                   </button>
                 </li>
@@ -383,7 +383,7 @@ export default function DocStudio({ template: t, onBack }: { template: TemplateD
         ))}
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(320px,400px)_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
         {formPane}
         {previewPane}
       </div>

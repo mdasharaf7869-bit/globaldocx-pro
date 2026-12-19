@@ -1,7 +1,7 @@
 {
   "name": "globaldocx-pro",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "GlobalDocx Pro - international document generator and template platform",
   "scripts": {
@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "validate": "tsx scripts/validate-data.ts",
-    "qa": "tsx scripts/qa-render.ts"
+    "qa": "tsx scripts/qa-render.ts",
+    "gen-sql": "tsx scripts/gen-sql.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.1.0",

@@ -16,7 +16,7 @@ export default function DisclaimerBanner() {
               Read full disclaimer
             </button>
           </p>
-          <button type="button" className="mt-0.5 font-semibold text-brand underline sm:hidden" onClick={() => openLegal('disclaimer')}>
+          <button type="button" className="mt-0.5 inline-flex min-h-[44px] items-center font-semibold text-brand underline sm:hidden" onClick={() => openLegal('disclaimer')}>
             Read full disclaimer
           </button>
         </div>

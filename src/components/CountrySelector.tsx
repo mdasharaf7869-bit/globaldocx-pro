@@ -48,7 +48,7 @@ export default function CountrySelector() {
             {country.currency} {country.symbol !== country.currency ? country.symbol : ''}
           </span>
         </span>
-        <span className="text-xs font-bold sm:hidden">{country.currency}</span>
+        <span className="hidden text-xs font-bold min-[390px]:inline sm:hidden">{country.currency}</span>
         <IconChevron width={16} height={16} className="opacity-70" />
       </button>
 

@@ -263,7 +263,7 @@ export default function InvoiceStudio({ onBack }: { onBack: () => void }) {
           <div key={it.id} className="rounded-lg border border-slate-200 p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wide text-slate-400">Item {idx + 1}</span>
-              <button type="button" onClick={() => delItem(it.id)} disabled={inv.items.length === 1} aria-label={`Delete item ${idx + 1}`} className="grid h-8 w-8 place-items-center rounded-md text-red-600 hover:bg-red-50 disabled:opacity-30">
+              <button type="button" onClick={() => delItem(it.id)} disabled={inv.items.length === 1} aria-label={`Delete item ${idx + 1}`} className="grid h-8 w-8 place-items-center rounded-md text-red-600 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 hover:bg-red-50 disabled:opacity-30">
                 <IconTrash width={16} height={16} />
               </button>
             </div>
@@ -323,7 +323,7 @@ export default function InvoiceStudio({ onBack }: { onBack: () => void }) {
         ))}
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(320px,400px)_1fr]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
         {form}
         <div className={`${pane === 'preview' ? '' : 'hidden lg:block'} lg:sticky lg:top-[7.5rem] lg:self-start`}>
           <h2 className="mb-2 text-sm font-bold text-navy">Live Preview</h2>

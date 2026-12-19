@@ -2,10 +2,10 @@ import { BRAND, DISCLAIMER_TEXT } from '../config/brand';
 import { useApp } from '../context/AppContext';
 
 export default function Footer() {
-  const { openLegal, setAdminOpen, country, settings } = useApp();
+  const { openLegal, setAdminOpen, country, settings, ratesSource, ratesAt } = useApp();
   const name = settings.businessName || BRAND.name;
   return (
-    <footer className="mt-16 bg-navy text-slate-300">
+    <footer className="mt-16 bg-navy pb-[env(safe-area-inset-bottom)] text-slate-300">
       <div className="mx-auto max-w-7xl px-4 py-10">
         <div className="grid gap-8 md:grid-cols-3">
           <div>
@@ -15,6 +15,9 @@ export default function Footer() {
             <p className="mt-1 text-sm text-slate-400">{BRAND.tagline}. 50 countries, 76 templates, instant PDF.</p>
             <p className="mt-3 text-sm">
               Showing prices and legal wording for <span className="font-semibold text-white">{country.flag} {country.name}</span>.
+            </p>
+            <p className="mt-1 text-xs text-slate-400">
+              Prices converted from USD at {ratesSource === 'fallback' ? 'indicative' : 'live market'} rates{ratesAt && ratesSource !== 'fallback' ? ` (updated ${new Date(ratesAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })})` : ''}.
             </p>
           </div>
           <div>
@@ -31,7 +34,7 @@ export default function Footer() {
           <p>
             © {new Date().getFullYear()} {name}. All rights reserved. Flag artwork: Twemoji (CC-BY 4.0).
           </p>
-          <button type="button" onClick={() => setAdminOpen(true)} className="text-slate-500 transition hover:text-slate-300" aria-label="Admin login">
+          <button type="button" onClick={() => setAdminOpen(true)} className="-m-2 p-2 text-slate-500 transition hover:text-slate-300" aria-label="Admin login">
             Admin
           </button>
         </div>

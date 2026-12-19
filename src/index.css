@@ -43,6 +43,38 @@ body {
   display: none;
 }
 
+/* touch devices: 44px targets and 16px form text (stops iOS Safari zooming into inputs) */
+@media (pointer: coarse) {
+  .btn,
+  .input,
+  [role='tab'],
+  select {
+    min-height: 44px;
+  }
+  .input,
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  footer button,
+  main button:not([aria-label^='Delete']):not(.doc-sheet *),
+  main summary,
+  button[aria-label^='Selected country'],
+  [role='dialog'] button {
+    min-height: 44px;
+  }
+  footer button {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+@media (max-width: 480px) {
+  .btn {
+    @apply px-3.5;
+  }
+}
+
 @layer components {
   .btn {
     @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50;

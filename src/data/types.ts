@@ -84,7 +84,7 @@ export interface Country {
   flag: string;
   currency: string;
   symbol: string;
-  /** Units of local currency per 1 USD (indicative only) */
+  /** Units of local currency per 1 USD (built-in fallback; live rates from open.er-api.com override it at runtime) */
   rate: number;
   region: 'North America' | 'Europe & UK' | 'Middle East (Gulf)' | 'Asia-Pacific' | 'Africa & South America';
   /** Law / jurisdiction phrase used in "Governing Law" clauses */

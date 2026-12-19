@@ -1,14 +1,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
 import { COUNTRY_MAP, DEFAULT_COUNTRY, detectCountry } from '../data/countries';
-import type { Country, TemplateDef } from '../data/types';
-import { KEYS, lsGet, lsSet } from '../lib/storage';
-import { defaultSettings, mergeSettings, settingsFromRow } from '../lib/settings';
+import type { Country } from '../data/types';
+import { KEYS, lsGet, lsRemove, lsSet } from '../lib/storage';
+import { defaultSettings, mergeSettings } from '../lib/settings';
 import type { Settings } from '../lib/settings';
-import { supabase, supabaseConfigured } from '../lib/supabase';
-import { currentRates, onRatesChanged, rateStatus, refreshRates } from '../lib/rates';
 import { BRAND } from '../config/brand';
+import { getSupabase, supabaseConfigured } from '../lib/supabase';
+import { adminSignIn, currentAdmin, loadRemote, saveRemote } from '../lib/remote';
+import type { AdminUser } from '../lib/remote';
+import { FALLBACK_RATES, fetchLiveRates, isFresh, readCachedRates } from '../lib/rates';
 
 export type LegalTab = 'disclaimer' | 'privacy' | 'terms';
 export interface UnlockRecord {
@@ -25,11 +26,21 @@ interface Ctx {
   country: Country;
   setCountry: (code: string) => void;
   settings: Settings;
-  /** Admin edits set a transient local view; saving pushes to Supabase and clears it. */
-  setLocalSettingsView: (s: Settings | null) => void;
-  /** Rate in force for a currency (live if fetched, otherwise the bundled static rate). */
-  rates: Record<string, number>;
-  rateInfo: { live: boolean; fetchedAt: number | null };
+  /** 'live' = loaded from Supabase this session, 'cached' = last known copy, 'static' = built-in defaults only */
+  settingsSource: 'live' | 'cached' | 'static';
+  lastSync: number | null;
+  refreshSettings: () => Promise<void>;
+  /** Admin only: writes to Supabase. Rejected by Row-Level Security for anyone else. */
+  saveSettings: (next: Settings) => Promise<void>;
+  supabaseConfigured: boolean;
+  admin: AdminUser | null;
+  signIn: (email: string, password: string) => Promise<string | null>;
+  signOut: () => Promise<void>;
+  changePassword: (password: string) => Promise<string | null>;
+  /** live market rates (units per USD) before admin overrides */
+  liveRates: Record<string, number>;
+  ratesSource: 'live' | 'cached' | 'fallback';
+  ratesAt: number | null;
   unlocked: Record<string, UnlockRecord>;
   unlock: (templateId: string, ref: string) => void;
   isUnlocked: (templateId: string) => boolean;
@@ -43,13 +54,6 @@ interface Ctx {
   logoSrc: string;
   customLogo: string | null;
   setCustomLogo: (dataUrl: string | null) => void;
-  // ---- admin session (Supabase auth) ----
-  supabaseReady: boolean;
-  session: Session | null;
-  isAdmin: boolean;
-  authLoading: boolean;
-  signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  signOut: () => Promise<void>;
 }
 
 const AppCtx = createContext<Ctx | null>(null);
@@ -66,25 +70,146 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return saved && COUNTRY_MAP[saved] ? saved : detectCountry();
   });
 
-  // Server-published settings (Supabase). Falls back to defaults when Supabase is not configured.
-  const [remoteBase, setRemoteBase] = useState<Settings>(() => defaultSettings());
-  const [dbPrices, setDbPrices] = useState<Record<string, { priceUSD: number; free: boolean }>>({});
-  // Transient view while the admin edits unsaved values in the panel (never persisted).
-  const [localView, setLocalView] = useState<Settings | null>(null);
-  // Database prices are surfaced as template overrides so every existing consumer
-  // (cards, checkout, PDF footer, admin table) reads them through `settings` unchanged.
-  const remote = useMemo<Settings>(
-    () => ({
-      ...remoteBase,
-      templateOverrides: Object.fromEntries(
-        Object.entries(dbPrices).map(([id, v]) => [id, v.free ? { free: true } : { priceUSD: v.priceUSD }])
-      ),
-    }),
-    [remoteBase, dbPrices]
+  // v1 kept a browser-side PIN and admin edits in localStorage. Remove them for good.
+  useEffect(() => lsRemove(KEYS.legacySettings), []);
+
+  // settings = built-in defaults <- static /globaldocx-updates.json (optional) <- Supabase (public read)
+  const [staticRaw, setStaticRaw] = useState<unknown>(null);
+  const [remoteRaw, setRemoteRaw] = useState<Record<string, unknown> | null>(() => lsGet<Record<string, unknown> | null>(KEYS.remoteCache, null));
+  const [settingsSource, setSettingsSource] = useState<'live' | 'cached' | 'static'>(() => (lsGet(KEYS.remoteCache, null) ? 'cached' : 'static'));
+  const [lastSync, setLastSync] = useState<number | null>(null);
+  const settings = useMemo(() => mergeSettings(mergeSettings(defaultSettings(), staticRaw), remoteRaw), [staticRaw, remoteRaw]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch('/globaldocx-updates.json', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: unknown) => {
+        if (alive && j) setStaticRaw(j);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const applyRemote = useCallback((patch: Record<string, unknown>) => {
+    setRemoteRaw(patch);
+    setSettingsSource('live');
+    setLastSync(Date.now());
+    lsSet(KEYS.remoteCache, patch);
+  }, []);
+
+  const refreshSettings = useCallback(async () => {
+    const client = await getSupabase();
+    if (!client) return;
+    try {
+      applyRemote(await loadRemote(client));
+    } catch {
+      /* offline or Supabase unreachable: keep what we have */
+    }
+  }, [applyRemote]);
+
+  const [admin, setAdmin] = useState<AdminUser | null>(null);
+
+  // initial load, realtime subscription, refresh on focus + every 5 minutes, admin session restore
+  useEffect(() => {
+    if (!supabaseConfigured) return;
+    let alive = true;
+    let cleanup: (() => void) | undefined;
+    getSupabase().then((client) => {
+      if (!client || !alive) return;
+      void refreshSettings();
+      currentAdmin(client).then((a) => alive && setAdmin(a)).catch(() => undefined);
+      let timer = 0;
+      const soon = () => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => void refreshSettings(), 400);
+      };
+      const channel = client
+        .channel('gdx-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, soon)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'template_prices' }, soon)
+        .subscribe();
+      const onVis = () => document.visibilityState === 'visible' && soon();
+      document.addEventListener('visibilitychange', onVis);
+      const poll = window.setInterval(soon, 5 * 60 * 1000);
+      const { data: sub } = client.auth.onAuthStateChange((evt) => {
+        if (evt === 'SIGNED_OUT') setAdmin(null);
+      });
+      cleanup = () => {
+        window.clearTimeout(timer);
+        window.clearInterval(poll);
+        document.removeEventListener('visibilitychange', onVis);
+        sub.subscription.unsubscribe();
+        void client.removeChannel(channel);
+      };
+    });
+    return () => {
+      alive = false;
+      cleanup?.();
+    };
+  }, [refreshSettings]);
+
+  const saveSettings = useCallback(
+    async (next: Settings) => {
+      const client = await getSupabase();
+      if (!client) throw new Error('Supabase is not configured.');
+      await saveRemote(client, next);
+      await refreshSettings();
+    },
+    [refreshSettings]
   );
-  const settings = useMemo(() => localView ?? remote, [localView, remote]);
-  const [rates, setRates] = useState<Record<string, number>>(() => currentRates());
-  const [rateInfo, setRateInfo] = useState(rateStatus);
+
+  const signIn = useCallback(async (email: string, password: string) => {
+    const client = await getSupabase();
+    if (!client) return 'Supabase is not configured for this site.';
+    const r = await adminSignIn(client, email, password);
+    if (r.admin) setAdmin(r.admin);
+    return r.error;
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const client = await getSupabase();
+    await client?.auth.signOut();
+    setAdmin(null);
+  }, []);
+
+  const changePassword = useCallback(async (password: string) => {
+    const client = await getSupabase();
+    if (!client) return 'Supabase is not configured for this site.';
+    const { error } = await client.auth.updateUser({ password });
+    return error ? error.message : null;
+  }, []);
+
+  // live exchange rates: 12 h localStorage cache, safe fallback
+  const [rateSnap, setRateSnap] = useState(() => readCachedRates());
+  const [ratesSource, setRatesSource] = useState<'live' | 'cached' | 'fallback'>(() => (readCachedRates() ? 'cached' : 'fallback'));
+  const snapRef = useRef(rateSnap);
+  snapRef.current = rateSnap;
+  useEffect(() => {
+    let alive = true;
+    const run = () => {
+      if (isFresh(snapRef.current)) return;
+      fetchLiveRates()
+        .then((s) => {
+          if (!alive) return;
+          setRateSnap(s);
+          setRatesSource('live');
+        })
+        .catch(() => undefined);
+    };
+    run();
+    const onVis = () => document.visibilityState === 'visible' && run();
+    document.addEventListener('visibilitychange', onVis);
+    const h = window.setInterval(run, 60 * 60 * 1000);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(h);
+    };
+  }, []);
+  const liveRates = useMemo(() => ({ ...FALLBACK_RATES, ...(rateSnap?.rates ?? {}) }), [rateSnap]);
 
   const [unlocked, setUnlocked] = useState<Record<string, UnlockRecord>>(() => lsGet(KEYS.unlocked, {}));
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -92,91 +217,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [customLogo, setCustomLogoState] = useState<string | null>(() => lsGet<string | null>(KEYS.logo, null));
-
-  const [session, setSession] = useState<Session | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [authLoading, setAuthLoading] = useState(supabaseConfigured);
-
-  // ---------------- live rates ----------------
-  useEffect(() => {
-    refreshRates();
-    return onRatesChanged((s) => {
-      setRates(currentRates());
-      setRateInfo(s);
-    });
-  }, []);
-
-  // ---------------- Supabase: settings, prices, realtime, auth ----------------
-  useEffect(() => {
-    if (!supabase) return;
-
-    let alive = true;
-
-    const loadPrices = async () => {
-      const { data, error } = await supabase.from('template_prices').select('template_id, base_price_usd, is_free');
-      if (!alive) return;
-      if (error) {
-        // RLS keeps this table public-readable; an error here means connectivity issues.
-        return;
-      }
-      const next: Record<string, { priceUSD: number; free: boolean }> = {};
-      for (const r of data ?? []) {
-        if (typeof r.template_id !== 'string') continue;
-        const p = Number(r.base_price_usd);
-        next[r.template_id] = { priceUSD: Number.isFinite(p) ? p : 0, free: r.is_free === true };
-      }
-      setDbPrices(next);
-    };
-
-    const loadSettings = async () => {
-      const { data, error } = await supabase.from('site_settings').select('*').eq('id', 'global').maybeSingle();
-      if (!alive) return;
-      if (error || !data) return;
-      setRemote(settingsFromRow(data as never));
-    };
-
-    void loadPrices();
-    void loadSettings();
-
-    // Realtime: admin edits appear for every visitor within seconds, no redeploy.
-    const chPrices = supabase
-      .channel('gdx-prices')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'template_prices' }, () => void loadPrices())
-      .subscribe();
-    const chSettings = supabase
-      .channel('gdx-settings')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, () => void loadSettings())
-      .subscribe();
-
-    // ---------------- auth ----------------
-    const initAuth = async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!alive) return;
-      setSession(data.session ?? null);
-      setAuthLoading(false);
-    };
-    void initAuth();
-
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
-      setSession(s);
-      if (!s) setIsAdmin(false);
-    });
-
-    // The admin flag comes from the server: is_admin() is a SECURITY DEFINER function
-    // that checks the allowlist table against the signed-in user's email.
-    void (async () => {
-      const { data, error } = await supabase.rpc('is_admin');
-      if (!alive) return;
-      setIsAdmin(!error && data === true);
-    })();
-
-    return () => {
-      alive = false;
-      void supabase.removeChannel(chPrices);
-      void supabase.removeChannel(chSettings);
-      sub.subscription.unsubscribe();
-    };
-  }, []);
 
   const setCountry = useCallback((code: string) => {
     if (!COUNTRY_MAP[code]) return;
@@ -202,40 +242,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setCustomLogo = useCallback((dataUrl: string | null) => {
     setCustomLogoState(dataUrl);
     if (dataUrl) lsSet(KEYS.logo, dataUrl);
-    else lsSet(KEYS.logo, null);
+    else lsRemove(KEYS.logo);
   }, []);
 
-  const signIn = useCallback(
-    async (email: string, password: string) => {
-      if (!supabase) return { ok: false, error: 'Supabase is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.' };
-      const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) return { ok: false, error: error.message };
-      // Confirm admin status server-side immediately after sign-in.
-      const { data: okFlag, error: rpcErr } = await supabase.rpc('is_admin');
-      const admin = !rpcErr && okFlag === true;
-      setIsAdmin(admin);
-      setSession(data.session ?? null);
-      if (!admin) return { ok: false, error: 'This account is not the site admin.' };
-      return { ok: true };
-    },
-    []
+  const baseCountry = COUNTRY_MAP[countryCode] ?? COUNTRY_MAP[DEFAULT_COUNTRY];
+  const country = useMemo<Country>(
+    () => ({ ...baseCountry, rate: settings.currencyOverrides[baseCountry.currency] ?? liveRates[baseCountry.currency] ?? baseCountry.rate }),
+    [baseCountry, settings.currencyOverrides, liveRates]
   );
 
-  const signOut = useCallback(async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setSession(null);
-    setIsAdmin(false);
-    setLocalView(null);
-  }, []);
-
   const value: Ctx = {
-    country: COUNTRY_MAP[countryCode] ?? COUNTRY_MAP[DEFAULT_COUNTRY],
+    country,
     setCountry,
     settings,
-    setLocalSettingsView: setLocalView,
-    rates,
-    rateInfo,
+    settingsSource,
+    lastSync,
+    refreshSettings,
+    saveSettings,
+    supabaseConfigured,
+    admin,
+    signIn,
+    signOut,
+    changePassword,
+    liveRates,
+    ratesSource,
+    ratesAt: rateSnap?.at ?? null,
     unlocked,
     unlock,
     isUnlocked: (id) => !!unlocked[id],
@@ -249,12 +280,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     logoSrc: customLogo ?? BRAND.logoSrc,
     customLogo,
     setCustomLogo,
-    supabaseReady: supabaseConfigured,
-    session,
-    isAdmin,
-    authLoading,
-    signIn,
-    signOut,
   };
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }

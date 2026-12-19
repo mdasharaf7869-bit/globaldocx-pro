@@ -16,13 +16,14 @@ import Footer from './components/Footer';
 import LegalModal from './components/LegalModal';
 import AdminModal from './components/AdminModal';
 import ToastHost from './components/ToastHost';
+import { InstallBanner } from './components/InstallApp';
 import DocStudio from './components/DocStudio';
 import InvoiceStudio from './components/InvoiceStudio';
 import { effectiveUSD } from './lib/pricing';
 import type { CategoryId } from './data/types';
 
 export default function App() {
-  const { country, settings } = useApp();
+  const { country, settings, setAdminOpen } = useApp();
   const [route, go] = useRoute();
   const [query, setQuery] = useState('');
 
@@ -38,6 +39,19 @@ export default function App() {
     setQuery('');
     go({ name: 'category', id });
   };
+
+  // #/admin opens the admin sign-in (the real protection is Supabase Auth + RLS, not the URL)
+  useEffect(() => {
+    const check = () => {
+      if (window.location.hash === '#/admin') {
+        setAdminOpen(true);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/`);
+      }
+    };
+    check();
+    window.addEventListener('hashchange', check);
+    return () => window.removeEventListener('hashchange', check);
+  }, [setAdminOpen]);
 
   const hits = useMemo(() => searchTemplates(query), [query]);
   const searching = query.trim().length >= 2;
@@ -98,7 +112,7 @@ export default function App() {
           </p>
         </div>
         {route.id === 'gulf' && <GulfBoard />}
-        <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
           <div className="grid content-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {list.map((t) => (
               <TemplateCard key={t.id} {...t} onOpen={openId} />
@@ -128,7 +142,7 @@ export default function App() {
             ))}
           </div>
         </section>
-        <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
           <div>
             <h2 className="mb-3 text-lg font-extrabold text-navy">Browse by category</h2>
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -174,6 +188,7 @@ export default function App() {
       <Footer />
       <LegalModal />
       <AdminModal />
+      <InstallBanner />
       <ToastHost />
     </div>
   );
